@@ -138,6 +138,9 @@ final class MenuBar: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         if menu === app {
             menu.addItem(ActionItem("About Inlay", checked: false) { NSApp.orderFrontStandardAboutPanel(nil) })
+            menu.addItem(ActionItem("Source Code", checked: false) {
+                NSWorkspace.shared.open(URL(string: "https://github.com/reecepbcups/inlay")!)
+            })
             menu.addItem(.separator())
             menu.addItem(ActionItem("Send to Back", checked: false) { [weak self] in self?.onSendBack() })
             menu.addItem(ActionItem("Control-Option-Space Hotkey", checked: Settings.hotKeyEnabled) { [weak self] in

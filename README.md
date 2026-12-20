@@ -22,8 +22,7 @@ Inlay needs a Mac with Apple Silicon and macOS 13 or newer.
 ### Homebrew
 
 ```bash
-brew install reecepbcups/tap/inlay
-brew services start inlay
+brew install reecepbcups/tap/inlay && brew services start inlay
 ```
 
 That starts it now and at every login.

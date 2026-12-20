@@ -293,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Agent.handOffToLaunchd() { exit(0) }
+        Agent.restartWhenUpgraded()
         menuBar.install()
         window.delegate = self
         // Measure after the window exists, since cell size depends on its screen's scale.
