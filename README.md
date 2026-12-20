@@ -4,10 +4,14 @@
 </div>
 
 Inlay pins a terminal to your wallpaper. It sits behind all your windows and it's always there when you need it.
-  - **Out of the way**: See-through, behind every normal window, and not in the Dock or `cmd+tab`.
-  - **Quick to reach**: Triple click it or hit `ctrl+opt+space` to pop it to the front. Click away and it sinks back.
-  - **Still a desktop**: Click and drag the files under it like it isn't there.
-  - **Always on**: Starts at login, shows up on every Space, and comes back if it crashes or you type `exit`.
+
+## Getting Started
+
+  - **Type in it**: Click it and type. It stays behind your other windows.
+  - **Bring it forward**: Triple click an empty spot, or hit `ctrl+opt+space`. Click anywhere else and it sinks back.
+  - **Drag files around it**: Files you drag over it land on the desktop, and you can drag the ones under it out.
+  - **Drop a file's path in**: Start dragging a file, then hold `ctrl` and drop it on Inlay. Its path gets typed at the prompt.
+  - **Settings**: While it's in front, use the View and Shell menus in the menu bar at the top of the screen.
 
 ## Installation
 
@@ -48,8 +52,10 @@ There's no quit button on purpose. This is how you close it for good.
 | Do this | Get this |
 |-|-|
 | Click it | Type in place, still behind your windows |
-| Triple click an empty spot | Bring it to the front |
+| Triple click an empty spot | Bring it to the front, at its expanded size |
 | `ctrl+opt+space` | Bring it to the front, or send it back |
+| Click `Default` or `Expanded` in the corner bar | Pick which size you're changing. Default is how big it sits on your desktop, Expanded is how big it gets in front. The border turns orange for Default |
+| Drag an edge or the corner while it's in front | Resize whichever one you picked, and it remembers |
 | Click another window | Send it back |
 | Drag a file onto it | The file lands on your desktop |
 | Hold `ctrl` while dragging a file | The file's path gets typed into the terminal |
@@ -58,41 +64,9 @@ Start dragging before you hold `ctrl`, since macOS treats `ctrl+click` as a righ
 
 Want to select text or scroll? Bring it to the front first. In the background, the mouse belongs to your desktop.
 
-## Make It Yours
+## Settings
 
-Settings are at the top of [`main.swift`](./Sources/Inlay/main.swift). Change them, then run `./install.sh` again.
-
-| Setting | Default | What it does |
-|-|-|-|
-| `columns`, `rows` | `80`, `24` | Terminal size |
-| `backgroundOpacity` | `0.5` | `0` is invisible, `1` is solid |
-| `useBlur` | `false` | Frosted glass background |
-| `fontSize` | `13` | Text size |
-| `padding` | `10` | Space around the text |
-| `shell` | `nil` | Uses your login shell, or set a path like `"/bin/zsh"` |
-| `useTmux` | `true` | Uses tmux if you have it |
-| `tmuxSession` | `"inlay"` | Name of the tmux session |
-| `hotKeyEnabled` | `true` | Turns `ctrl+opt+space` on or off |
-
-Reinstalling restarts your shell. With tmux installed, whatever you're running should survive that.
-
-## How It Works
-
-```mermaid
-graph TD
-    A("launchd agent"):::system -->|"starts and restarts"| B("Inlay.app"):::app
-    B --> C("Desktop window"):::app
-    B --> D("Hotkey and mouse watcher"):::app
-    C -->|"hosts"| E("SwiftTerm view"):::term
-    D -->|"raises and lowers"| C
-    E -->|"runs"| F("Your shell, or tmux"):::term
-
-    classDef system fill:#e8e8e8,stroke:#666,color:#111
-    classDef app fill:#cfe3ff,stroke:#2f6fbf,color:#111
-    classDef term fill:#d3f2d8,stroke:#2f8f46,color:#111
-```
-
-The window sits one level above Finder's desktop icons. It only uses public macOS APIs, so you don't need to turn off SIP or grant Accessibility access.
+Bring Inlay to the front and you get a normal menu bar at the top of the screen. From there you can change how it looks, how big it is, and what shell it runs. Your changes are saved.
 
 ## Good to Know
 

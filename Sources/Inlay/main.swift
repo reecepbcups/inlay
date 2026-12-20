@@ -2,19 +2,6 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftTerm
 
-enum Config {
-    static let columns = 80
-    static let rows = 24
-    static let backgroundOpacity: CGFloat = 0.5  // 0 = invisible, 1 = solid
-    static let useBlur = false
-    static let fontSize: CGFloat = 13
-    static let padding: CGFloat = 10
-    static let shell: String? = nil  // nil = login shell
-    static let useTmux = true  // ignored when tmux isn't installed
-    static let tmuxSession = "inlay"
-    static let hotKeyEnabled = true  // ctrl+opt+space
-}
-
 // MARK: - Terminal
 
 /// Quotes a path for the shell. Nil if it has control characters, which the terminal would act on.
@@ -49,10 +36,11 @@ final class DropTerminalView: LocalProcessTerminalView {
 @MainActor
 final class ShellTerminal: NSObject, LocalProcessTerminalViewDelegate {
     let view = DropTerminalView(frame: .zero)
+    var onSizeChange: (_ columns: Int, _ rows: Int) -> Void = { _, _ in }
 
     override init() {
         super.init()
-        view.font = .monospacedSystemFont(ofSize: Config.fontSize, weight: .regular)
+        applyFont()
         view.nativeForegroundColor = NSColor(white: 0.92, alpha: 1)
         // The panel behind paints the tint.
         view.nativeBackgroundColor = NSColor.black.withAlphaComponent(0)
@@ -61,23 +49,37 @@ final class ShellTerminal: NSObject, LocalProcessTerminalViewDelegate {
     }
 
     func start() {
-        let shell = Config.shell ?? Self.loginShell()
+        let shell = Settings.shell.isEmpty ? Self.loginShell() : Settings.shell
         var args = ["-l"]
-        if Config.useTmux {
-            args += ["-c", "command -v tmux >/dev/null 2>&1 && exec tmux new-session -A -s \(Config.tmuxSession) || exec \(shell) -l"]
+        if !Settings.command.isEmpty {
+            // Interactive so aliases work. Ends in a shell so a bad command can't restart forever.
+            args += ["-i", "-c", "\(Settings.command)\nexec \(shell) -l"]
+        } else if Settings.useTmux {
+            args += ["-c", "command -v tmux >/dev/null 2>&1 && exec tmux new-session -A -s \(shellQuoted(Settings.tmuxSession) ?? "inlay") || exec \(shell) -l"]
         }
         // launchd starts agents in /, so set the directory explicitly.
         view.startProcess(executable: shell, args: args, currentDirectory: NSHomeDirectory())
     }
 
-    /// Size in points that fits the configured columns and rows.
-    func preferredSize() -> NSSize {
-        view.resize(cols: Config.columns, rows: Config.rows)
+    func applyFont() {
+        view.font = .monospacedSystemFont(ofSize: Settings.fontSize, weight: .regular)
+    }
+
+    /// Hangs up the running shell. `processTerminated` then starts the new one.
+    func restart() {
+        // Interactive shells ignore SIGTERM, which is what view.terminate() sends.
+        let pid = view.process.shellPid
+        if pid > 0 { kill(pid, SIGHUP) }
+    }
+
+    /// Size in points that fits this many columns and rows.
+    func preferredSize(columns: Int, rows: Int) -> NSSize {
+        view.resize(cols: columns, rows: rows)
         return view.getOptimalFrameSize().size
     }
 
     // launchd may not set $SHELL, so ask the user database.
-    private static func loginShell() -> String {
+    static func loginShell() -> String {
         guard let entry = getpwuid(getuid()), let shell = entry.pointee.pw_shell else { return "/bin/zsh" }
         return String(cString: shell)
     }
@@ -91,14 +93,102 @@ final class ShellTerminal: NSObject, LocalProcessTerminalViewDelegate {
 
     func processTerminated(source: TerminalView, exitCode: Int32?) { restartSoon("shell exited") }
     func processFailedToStart(source: TerminalView, error: LocalProcessError) { restartSoon("shell failed to start") }
-    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {}
+    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) { onSizeChange(newCols, newRows) }
     func setTerminalTitle(source: LocalProcessTerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 }
 
 // MARK: - Panel
 
+/// The corner handle for resizing, shown while the window is in front.
+final class ResizeGrip: NSView {
+    static let size: CGFloat = 26
+    var onResizeEnd: () -> Void = {}
+    var color = NSColor.controlAccentColor
+    private var offset = NSSize.zero
+
+    override func draw(_ dirtyRect: NSRect) {
+        let path = NSBezierPath()
+        for inset in [8, 14, 20] as [CGFloat] {
+            path.move(to: NSPoint(x: bounds.maxX - inset, y: 4))
+            path.line(to: NSPoint(x: bounds.maxX - 4, y: inset))
+        }
+        path.lineWidth = 2.5
+        path.lineCapStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+
+    override func resetCursorRects() {
+        if #available(macOS 15.0, *) {
+            addCursorRect(bounds, cursor: .frameResize(position: .bottomRight, directions: .all))
+        } else {
+            addCursorRect(bounds, cursor: .crosshair)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let frame = window?.frame else { return }
+        offset = NSSize(width: frame.maxX - NSEvent.mouseLocation.x, height: NSEvent.mouseLocation.y - frame.minY)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let window else { return }
+        let mouse = NSEvent.mouseLocation
+        let width = max(mouse.x + offset.width - window.frame.minX, window.minSize.width)
+        let height = max(window.frame.maxY - mouse.y + offset.height, window.minSize.height)
+        // The top left corner stays put.
+        window.setFrame(NSRect(x: window.frame.minX, y: window.frame.maxY - height, width: width, height: height), display: true)
+    }
+
+    override func mouseUp(with event: NSEvent) { onResizeEnd() }
+}
+
+/// Shows the size and which one you're editing, while the window is in front.
+final class SizeBar: NSView {
+    var onPick: (_ background: Bool) -> Void = { _ in }
+    private let label = NSTextField(labelWithString: "")
+    private let picker = NSSegmentedControl(labels: ["Default", "Expanded"], trackingMode: .selectOne, target: nil, action: nil)
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.7).cgColor
+        layer?.cornerRadius = 6
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        label.textColor = .white
+        picker.controlSize = .small
+        picker.target = self
+        picker.action = #selector(picked)
+        let stack = NSStackView(views: [label, picker])
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 4)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func show(columns: Int, rows: Int, background: Bool) {
+        label.stringValue = "\(columns) x \(rows)"
+        picker.selectedSegment = background ? 0 : 1
+        picker.selectedSegmentBezelColor = background ? .systemOrange : .controlAccentColor
+    }
+
+    @objc private func picked() { onPick(picker.selectedSegment == 0) }
+}
+
 final class DeskWindow: NSWindow {
+    let grip = ResizeGrip()
+    let sizeBar = SizeBar()
+    private var padding: [NSLayoutConstraint] = []
+
     // One above Finder's icon window, which would otherwise swallow clicks.
     static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
 
@@ -107,7 +197,7 @@ final class DeskWindow: NSWindow {
     override var canBecomeMain: Bool { true }
 
     init(content: NSView) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 800, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 800, height: 400), styleMask: [.borderless, .resizable], backing: .buffered, defer: false)
         level = Self.desktopLevel
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         isOpaque = false
@@ -117,14 +207,63 @@ final class DeskWindow: NSWindow {
         isReleasedWhenClosed = false
         // In the background the desktop gets the mouse, so icons underneath stay usable.
         ignoresMouseEvents = true
-        contentView = Self.container(around: content)
+        let root = NSView()
+        root.wantsLayer = true
+        content.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(content)
+        padding = [
+            content.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            root.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            content.topAnchor.constraint(equalTo: root.topAnchor),
+            root.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(padding)
+        contentView = root
+        applyLook()
+        minSize = NSSize(width: 300, height: 150)
+        addGrip()
+        showResizeControls(false)
+    }
+
+    private func addGrip() {
+        guard let root = contentView else { return }
+        grip.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(grip)
+        NSLayoutConstraint.activate([
+            grip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            grip.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            grip.widthAnchor.constraint(equalToConstant: ResizeGrip.size),
+            grip.heightAnchor.constraint(equalToConstant: ResizeGrip.size),
+        ])
+        sizeBar.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(sizeBar)
+        NSLayoutConstraint.activate([
+            sizeBar.trailingAnchor.constraint(equalTo: grip.leadingAnchor, constant: -4),
+            sizeBar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
+        ])
+    }
+
+    /// Border, grip, and size bar while in front. Orange means you're editing the background size.
+    func showResizeControls(_ visible: Bool, background: Bool = false) {
+        grip.isHidden = !visible
+        sizeBar.isHidden = !visible
+        grip.color = background ? .systemOrange : .controlAccentColor
+        grip.needsDisplay = true
+        contentView?.layer?.borderColor = grip.color.cgColor
+        contentView?.layer?.borderWidth = visible ? 2 : 0
+    }
+
+    /// Background tint and padding.
+    func applyLook() {
+        contentView?.layer?.backgroundColor = NSColor.black.withAlphaComponent(Settings.backgroundOpacity).cgColor
+        for constraint in padding { constraint.constant = Settings.padding }
     }
 
     /// Pins the window to the top left of the primary screen, below the menu bar.
     func fitToScreen(content: NSSize) {
         guard let visible = NSScreen.screens.first?.visibleFrame else { return }
-        let width = min(content.width.rounded(.up) + 2 * Config.padding, visible.width)
-        let height = min(content.height.rounded(.up) + 2 * Config.padding, visible.height)
+        let width = min(content.width.rounded(.up) + 2 * Settings.padding, visible.width)
+        let height = min(content.height.rounded(.up) + 2 * Settings.padding, visible.height)
         setFrame(NSRect(x: visible.minX, y: visible.maxY - height, width: width, height: height), display: true)
     }
 
@@ -136,31 +275,6 @@ final class DeskWindow: NSWindow {
         guard let layer = info?.first?[kCGWindowLayer as String] as? Int else { return false }
         return layer <= Self.desktopLevel.rawValue
     }
-
-    private static func container(around content: NSView) -> NSView {
-        let root: NSView
-        if Config.useBlur {
-            let blur = NSVisualEffectView()
-            blur.material = .hudWindow
-            blur.blendingMode = .behindWindow
-            blur.state = .active
-            root = blur
-        } else {
-            root = NSView()
-        }
-        root.wantsLayer = true
-        root.layer?.backgroundColor = NSColor.black.withAlphaComponent(Config.backgroundOpacity).cgColor
-
-        content.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Config.padding),
-            content.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -Config.padding),
-            content.topAnchor.constraint(equalTo: root.topAnchor, constant: Config.padding),
-            content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -Config.padding),
-        ])
-        return root
-    }
 }
 
 // MARK: - App
@@ -169,32 +283,87 @@ final class DeskWindow: NSWindow {
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let terminal = ShellTerminal()
     private lazy var window = DeskWindow(content: terminal.view)
+    private let menuBar = MenuBar()
     private var raised = false
+    /// While in front, show and edit the background size instead.
+    private var sizingBackground = false
     private var previousApp: NSRunningApplication?
     private var hotKey: EventHotKeyRef?
     private var mouseDownAt = NSPoint.zero
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        installMenu()
+        menuBar.install()
         window.delegate = self
         // Measure after the window exists, since cell size depends on its screen's scale.
-        window.fitToScreen(content: terminal.preferredSize())
+        fitWindow()
         window.orderFrontRegardless()
         window.makeFirstResponder(terminal.view)
         // Lay out first so the shell starts with the real column count.
         window.layoutIfNeeded()
         terminal.start()
-        if Config.hotKeyEnabled { registerHotKey() }
+        installHotKeyHandler()
+        applyHotKey()
         watchDesktopMouse()
+
+        window.grip.onResizeEnd = { [weak self] in self?.saveDraggedSize() }
+        window.sizeBar.onPick = { [weak self] background in self?.editSize(background: background) }
+        terminal.onSizeChange = { [weak self] columns, rows in
+            guard let self else { return }
+            self.window.sizeBar.show(columns: columns, rows: rows, background: self.sizingBackground)
+        }
+        menuBar.onHotKeyChange = { [weak self] in self?.applyHotKey() }
+        // In place, without the hotkey or triple click, you're looking at the background size.
+        menuBar.isSizingBackground = { [weak self] in self.map { !$0.raised || $0.sizingBackground } ?? true }
+        menuBar.onSizingChange = { [weak self] background in self?.editSize(background: background) }
+        menuBar.onSizePicked = { [weak self] columns, rows in
+            guard let self else { return }
+            Settings.setSize((columns, rows), background: !self.raised || self.sizingBackground)
+            self.fitWindow()
+        }
+        menuBar.onAppearanceChange = { [weak self] in self?.applyAppearance() }
+        menuBar.onCommandChange = { [weak self] in self?.terminal.restart() }
+        menuBar.onSendBack = { [weak self] in self?.lower(restoreFocus: true) }
     }
 
-    func applicationDidChangeScreenParameters(_ notification: Notification) {
-        window.fitToScreen(content: terminal.preferredSize())
+    private func applyAppearance() {
+        terminal.applyFont()
+        window.applyLook()
+        fitWindow()
+    }
+
+    func applicationDidChangeScreenParameters(_ notification: Notification) { fitWindow() }
+
+    private func fitWindow() {
+        let size = raised && !sizingBackground ? Settings.frontSize : (columns: Settings.columns, rows: Settings.rows)
+        window.fitToScreen(content: terminal.preferredSize(columns: size.columns, rows: size.rows))
+        let shown = terminal.view.terminalDimensions
+        window.sizeBar.show(columns: shown.cols, rows: shown.rows, background: sizingBackground)
+    }
+
+    /// Shows the front or background size, so dragging and the Size menu change that one.
+    private func editSize(background: Bool) {
+        if !raised { raise() }
+        sizingBackground = background
+        window.showResizeControls(true, background: background)
+        fitWindow()
+    }
+
+    func windowDidEndLiveResize(_ notification: Notification) { saveDraggedSize() }
+
+    private func saveDraggedSize() {
+        guard raised else { return }
+        let size = terminal.view.terminalDimensions
+        Settings.setSize((size.cols, size.rows), background: sizingBackground)
+        // Snaps to whole characters and back to the corner.
+        fitWindow()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool { false }
 
-    func windowDidResignKey(_ notification: Notification) {
+    // Not windowDidResignKey, since our own menu and dialogs can take key focus too.
+    func applicationDidResignActive(_ notification: Notification) {
+        // Back to no Dock icon or menu bar.
+        NSApp.setActivationPolicy(.accessory)
         if raised { lower(restoreFocus: false) }
     }
 
@@ -227,21 +396,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    // Never shown, but it routes the shortcuts. No Quit or Close on purpose.
-    private func installMenu() {
-        let edit = NSMenu(title: "Edit")
-        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        let item = NSMenuItem()
-        item.submenu = edit
-        let main = NSMenu()
-        main.addItem(item)
-        NSApp.mainMenu = main
-    }
-
     // Carbon hotkeys don't need the Accessibility permission.
-    private func registerHotKey() {
+    private func installHotKeyHandler() {
         var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, userData in
             guard let userData else { return OSStatus(eventNotHandledErr) }
@@ -249,7 +405,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async { delegate.toggleRaise() }
             return noErr
         }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), nil)
+    }
 
+    private func applyHotKey() {
+        if let hotKey { UnregisterEventHotKey(hotKey) }
+        hotKey = nil
+        guard Settings.hotKeyEnabled else { return }
         let id = EventHotKeyID(signature: 0x494E_4C59, id: 1)  // 'INLY'
         let status = RegisterEventHotKey(
             UInt32(kVK_Space), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &hotKey)
@@ -265,6 +426,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         previousApp = front == NSRunningApplication.current ? nil : front
         raised = true
         window.level = .floating
+        fitWindow()
+        window.showResizeControls(true)
         window.ignoresMouseEvents = false
         window.orderFront(nil)
         focus()
@@ -272,15 +435,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Takes the keyboard without changing the window's level.
     private func focus() {
+        // A regular app gets a menu bar. Switch before activating, or macOS may not show it.
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKey()
         window.makeFirstResponder(terminal.view)
     }
 
     private func lower(restoreFocus: Bool) {
-        // Clear first. Giving up focus calls back into windowDidResignKey.
+        // Clear first. Giving up focus calls back into applicationDidResignActive.
         raised = false
+        sizingBackground = false
         window.level = DeskWindow.desktopLevel
+        fitWindow()
+        window.showResizeControls(false)
         window.ignoresMouseEvents = true
         if restoreFocus { previousApp?.activate(options: []) }
         previousApp = nil
@@ -288,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 }
 
 MainActor.assumeIsolated {
+    Settings.registerDefaults()
     let app = NSApplication.shared
     let delegate = AppDelegate()
     app.delegate = delegate
