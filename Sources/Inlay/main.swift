@@ -292,6 +292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var mouseDownAt = NSPoint.zero
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if Agent.handOffToLaunchd() { exit(0) }
         menuBar.install()
         window.delegate = self
         // Measure after the window exists, since cell size depends on its screen's scale.

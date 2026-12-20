@@ -115,7 +115,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     private let shell = NSMenu(title: "Shell")
 
     func install() {
-        // No Quit or Close on purpose. launchd would just restart it.
+        // No Cmd-Q or Cmd-W, so it can't be closed by accident.
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
@@ -137,11 +137,16 @@ final class MenuBar: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         if menu === app {
+            menu.addItem(ActionItem("About Inlay", checked: false) { NSApp.orderFrontStandardAboutPanel(nil) })
+            menu.addItem(.separator())
             menu.addItem(ActionItem("Send to Back", checked: false) { [weak self] in self?.onSendBack() })
             menu.addItem(ActionItem("Control-Option-Space Hotkey", checked: Settings.hotKeyEnabled) { [weak self] in
                 Settings.hotKeyEnabled.toggle()
                 self?.onHotKeyChange()
             })
+            menu.addItem(.separator())
+            menu.addItem(ActionItem("Quit Inlay", checked: false) { Agent.quit() })
+            menu.addItem(ActionItem("Uninstall Inlay...", checked: false) { Agent.uninstall() })
         }
         if menu === view { fillView(menu) }
         if menu === shell { fillShell(menu) }

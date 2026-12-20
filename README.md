@@ -5,28 +5,42 @@
 
 Inlay pins a terminal to your wallpaper. It sits behind all your windows and it's always there when you need it.
 
+![Inlay on the desktop, with its menu bar showing](docs/screenshot.png)
+
 ## Getting Started
 
   - **Type in it**: Click it and type. It stays behind your other windows.
   - **Bring it forward**: Triple click an empty spot, or hit `ctrl+opt+space`. Click anywhere else and it sinks back.
   - **Drag files around it**: Files you drag over it land on the desktop, and you can drag the ones under it out.
   - **Drop a file's path in**: Start dragging a file, then hold `ctrl` and drop it on Inlay. Its path gets typed at the prompt.
-  - **Settings**: While it's in front, use the View and Shell menus in the menu bar at the top of the screen.
+  - **Menu bar**: While it's expanded in front, the menu bar at the top of the screen is Inlay's. Use it for settings, quitting, or uninstalling.
 
 ## Installation
 
-### Prerequisite Setup
+Inlay needs a Mac with Apple Silicon and macOS 13 or newer.
 
-You need macOS 13+ and Swift 6.2+, which comes with Xcode 26 or its Command Line Tools.
+### Homebrew
 
 ```bash
-xcode-select --install
+brew install reecepbcups/tap/inlay
+brew services start inlay
 ```
 
-### Install Inlay
+That starts it now and at every login.
+
+### Download
+
+1. Grab `Inlay-<version>-macos-arm64.zip` from [Releases](https://github.com/reecepbcups/inlay/releases) and unzip it.
+2. Drag `Inlay.app` into your Applications folder.
+3. Open it. macOS blocks it the first time since it isn't notarized, so go to System Settings > Privacy & Security and click Open Anyway.
+
+After that it starts on its own at every login.
+
+### Build from Source
+
+You'll need Swift 6.2+, which comes with Xcode 26 or its Command Line Tools (`xcode-select --install`).
 
 ```bash
-# Download the Inlay repository
 git clone https://github.com/reecepbcups/inlay.git --depth=1
 cd inlay
 
@@ -41,11 +55,15 @@ It works fine without a certificate, but macOS might ask for folder permissions 
 
 ### Uninstall
 
-There's no quit button on purpose. This is how you close it for good.
+Bring Inlay to the front, then pick Inlay > Uninstall Inlay in the menu bar. That works however you installed it. With Homebrew it gives you the command to run instead:
 
 ```bash
-./uninstall.sh
+brew services stop inlay && brew uninstall inlay
 ```
+
+Built it from source? `./uninstall.sh` does the same thing.
+
+Just want it gone for now? Inlay > Quit Inlay stops it until your next login.
 
 ## Using It
 
