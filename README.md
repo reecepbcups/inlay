@@ -72,7 +72,7 @@ Just want it gone for now? Inlay > Quit Inlay stops it until your next login.
 | Triple click an empty spot | Bring it to the front, at its expanded size |
 | `ctrl+opt+space` | Bring it to the front, or send it back |
 | Click `Default` or `Expanded` in the corner bar | Pick which size you're changing. Default is how big it sits on your desktop, Expanded is how big it gets in front. The border turns orange for Default |
-| Drag an edge or the corner while it's in front | Resize whichever one you picked, and it remembers |
+| Drag an edge or the corner handle while it's in front | Resize whichever one you picked, and it remembers |
 | Click another window | Send it back |
 | Drag a file onto it | The file lands on your desktop |
 | Hold `ctrl` while dragging a file | The file's path gets typed into the terminal |
@@ -83,11 +83,13 @@ Want to select text or scroll? Bring it to the front first. In the background, t
 
 ## Settings
 
-Bring Inlay to the front and you get a normal menu bar at the top of the screen. From there you can change how it looks, how big it is, and what shell it runs. Your changes are saved.
+Bring Inlay to the front and you get a normal menu bar at the top of the screen. From there you can change how it looks, how big it is, where it sits, and what shell it runs. Your changes are saved.
+
+Pick a corner with View > Position, and a monitor with View > Display.
 
 ## Good to Know
 
-- It only shows on your primary display.
+- It shows on one display at a time. Unplug that one and it moves to your primary display until you plug it back in.
 - macOS asks for folder access as "Inlay" the first time you open places like `~/Documents`.
 
 ## Credits
