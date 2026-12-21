@@ -1,5 +1,23 @@
 import AppKit
 
+/// The corner of the screen Inlay sits in. The raw value is what's saved.
+enum Corner: String, CaseIterable {
+    case topLeft, topRight, bottomLeft, bottomRight
+
+    var isTop: Bool { self == .topLeft || self == .topRight }
+    var isLeft: Bool { self == .topLeft || self == .bottomLeft }
+    var title: String { (isTop ? "Top " : "Bottom ") + (isLeft ? "Left" : "Right") }
+}
+
+extension NSScreen {
+    /// Stays the same across restarts and replugging, unlike the display ID.
+    var uuid: String? {
+        guard let id = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+}
+
 /// Everything you can change from the menu bar. Saved between launches.
 enum Settings {
     private static let store = UserDefaults.standard
@@ -16,6 +34,8 @@ enum Settings {
             "tmuxSession": "inlay",
             "hotKeyEnabled": true,
             "command": "",
+            "corner": Corner.topLeft.rawValue,
+            "display": "",
         ])
     }
 
@@ -79,6 +99,19 @@ enum Settings {
         get { store.string(forKey: "command") ?? "" }
         set { store.set(newValue, forKey: "command") }
     }
+    static var corner: Corner {
+        get { store.string(forKey: "corner").flatMap(Corner.init) ?? .topLeft }
+        set { store.set(newValue.rawValue, forKey: "corner") }
+    }
+    /// UUID of the chosen display. Empty means the primary one.
+    static var display: String {
+        get { store.string(forKey: "display") ?? "" }
+        set { store.set(newValue, forKey: "display") }
+    }
+    /// The chosen display, or the primary one while that's unplugged.
+    static var screen: NSScreen? {
+        NSScreen.screens.first { $0.uuid == display } ?? NSScreen.screens.first
+    }
 }
 
 /// A menu item that runs a closure.
@@ -105,6 +138,7 @@ final class MenuBar: NSObject, NSMenuDelegate {
     var onSendBack: () -> Void = {}
     var onHotKeyChange: () -> Void = {}
     var onSizingChange: (_ background: Bool) -> Void = { _ in }
+    var onPlacementChange: () -> Void = {}
     var onSizePicked: (_ columns: Int, _ rows: Int) -> Void = { _, _ in }
     /// True when size changes go to the background size.
     var isSizingBackground: () -> Bool = { false }
@@ -168,6 +202,24 @@ final class MenuBar: NSObject, NSMenuDelegate {
         for (columns, rows) in presets {
             size.addItem(ActionItem("\(columns) x \(rows)", checked: (columns, rows) == current) { [weak self] in
                 self?.onSizePicked(columns, rows)
+            })
+        }
+        menu.addItem(.separator())
+
+        let position = submenu("Position", in: menu)
+        for corner in Corner.allCases {
+            position.addItem(ActionItem(corner.title, checked: Settings.corner == corner) { [weak self] in
+                Settings.corner = corner
+                self?.onPlacementChange()
+            })
+        }
+
+        let display = submenu("Display", in: menu)
+        let currentScreen = Settings.screen
+        for screen in NSScreen.screens {
+            display.addItem(ActionItem(screen.localizedName, checked: screen == currentScreen) { [weak self] in
+                Settings.display = screen.uuid ?? ""
+                self?.onPlacementChange()
             })
         }
         menu.addItem(.separator())

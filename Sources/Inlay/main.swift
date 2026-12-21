@@ -100,19 +100,39 @@ final class ShellTerminal: NSObject, LocalProcessTerminalViewDelegate {
 
 // MARK: - Panel
 
-/// The corner handle for resizing, shown while the window is in front.
+extension NSRect {
+    /// This rect at a new size, with one corner staying put.
+    func resized(to size: NSSize, keeping corner: Corner) -> NSRect {
+        NSRect(x: corner.isLeft ? minX : maxX - size.width, y: corner.isTop ? maxY - size.height : minY,
+               width: size.width, height: size.height)
+    }
+}
+
+/// The handle for resizing, shown while the window is in front. Sits opposite the screen corner.
 final class ResizeGrip: NSView {
     static let size: CGFloat = 26
     var onResizeEnd: () -> Void = {}
     var color = NSColor.controlAccentColor
+    /// The screen corner the window is pinned to, which stays put while dragging.
+    var anchor = Corner.topLeft {
+        didSet {
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
     private var offset = NSSize.zero
 
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath()
+        // Drawn for the bottom right, then flipped to wherever the grip is.
         for inset in [8, 14, 20] as [CGFloat] {
             path.move(to: NSPoint(x: bounds.maxX - inset, y: 4))
             path.line(to: NSPoint(x: bounds.maxX - 4, y: inset))
         }
+        var flip = AffineTransform.identity
+        if !anchor.isLeft { flip.translate(x: bounds.width, y: 0); flip.scale(x: -1, y: 1) }
+        if !anchor.isTop { flip.translate(x: 0, y: bounds.height); flip.scale(x: 1, y: -1) }
+        path.transform(using: flip)
         path.lineWidth = 2.5
         path.lineCapStyle = .round
         color.setStroke()
@@ -121,7 +141,10 @@ final class ResizeGrip: NSView {
 
     override func resetCursorRects() {
         if #available(macOS 15.0, *) {
-            addCursorRect(bounds, cursor: .frameResize(position: .bottomRight, directions: .all))
+            let position: NSCursor.FrameResizePosition = anchor.isTop
+                ? (anchor.isLeft ? .bottomRight : .bottomLeft)
+                : (anchor.isLeft ? .topRight : .topLeft)
+            addCursorRect(bounds, cursor: .frameResize(position: position, directions: .all))
         } else {
             addCursorRect(bounds, cursor: .crosshair)
         }
@@ -129,16 +152,22 @@ final class ResizeGrip: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let frame = window?.frame else { return }
-        offset = NSSize(width: frame.maxX - NSEvent.mouseLocation.x, height: NSEvent.mouseLocation.y - frame.minY)
+        let size = size(to: NSEvent.mouseLocation, in: frame)
+        offset = NSSize(width: frame.width - size.width, height: frame.height - size.height)
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let window else { return }
-        let mouse = NSEvent.mouseLocation
-        let width = max(mouse.x + offset.width - window.frame.minX, window.minSize.width)
-        let height = max(window.frame.maxY - mouse.y + offset.height, window.minSize.height)
-        // The top left corner stays put.
-        window.setFrame(NSRect(x: window.frame.minX, y: window.frame.maxY - height, width: width, height: height), display: true)
+        var size = size(to: NSEvent.mouseLocation, in: window.frame)
+        size.width = max(size.width + offset.width, window.minSize.width)
+        size.height = max(size.height + offset.height, window.minSize.height)
+        window.setFrame(window.frame.resized(to: size, keeping: anchor), display: true)
+    }
+
+    /// Size of a rect from the anchored corner to this point.
+    private func size(to point: NSPoint, in frame: NSRect) -> NSSize {
+        NSSize(width: anchor.isLeft ? point.x - frame.minX : frame.maxX - point.x,
+               height: anchor.isTop ? frame.maxY - point.y : point.y - frame.minY)
     }
 
     override func mouseUp(with event: NSEvent) { onResizeEnd() }
@@ -188,6 +217,7 @@ final class DeskWindow: NSWindow {
     let grip = ResizeGrip()
     let sizeBar = SizeBar()
     private var padding: [NSLayoutConstraint] = []
+    private var gripPosition: [NSLayoutConstraint] = []
 
     // One above Finder's icon window, which would otherwise swallow clicks.
     static let desktopLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
@@ -230,17 +260,39 @@ final class DeskWindow: NSWindow {
         grip.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(grip)
         NSLayoutConstraint.activate([
-            grip.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            grip.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             grip.widthAnchor.constraint(equalToConstant: ResizeGrip.size),
             grip.heightAnchor.constraint(equalToConstant: ResizeGrip.size),
         ])
         sizeBar.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(sizeBar)
-        NSLayoutConstraint.activate([
-            sizeBar.trailingAnchor.constraint(equalTo: grip.leadingAnchor, constant: -4),
-            sizeBar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
-        ])
+        placeGrip()
+    }
+
+    /// Puts the grip in the corner that faces the middle of the screen, and the size bar along that edge.
+    private func placeGrip() {
+        guard let root = contentView else { return }
+        let corner = Settings.corner
+        let barSide = switch corner {
+        case .topLeft, .bottomLeft: sizeBar.trailingAnchor.constraint(equalTo: grip.leadingAnchor, constant: -4)
+        case .topRight: sizeBar.leadingAnchor.constraint(equalTo: grip.trailingAnchor, constant: 4)
+        // Next to the grip it would cover the prompt.
+        case .bottomRight: sizeBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6)
+        }
+        NSLayoutConstraint.deactivate(gripPosition)
+        gripPosition = [
+            corner.isLeft
+                ? grip.trailingAnchor.constraint(equalTo: root.trailingAnchor)
+                : grip.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            corner.isTop
+                ? grip.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+                : grip.topAnchor.constraint(equalTo: root.topAnchor),
+            barSide,
+            corner.isTop
+                ? sizeBar.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6)
+                : sizeBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 6),
+        ]
+        NSLayoutConstraint.activate(gripPosition)
+        grip.anchor = corner
     }
 
     /// Border, grip, and size bar while in front. Orange means you're editing the background size.
@@ -259,12 +311,13 @@ final class DeskWindow: NSWindow {
         for constraint in padding { constraint.constant = Settings.padding }
     }
 
-    /// Pins the window to the top left of the primary screen, below the menu bar.
+    /// Pins the window to the chosen corner and display, clear of the menu bar and Dock.
     func fitToScreen(content: NSSize) {
-        guard let visible = NSScreen.screens.first?.visibleFrame else { return }
+        guard let visible = Settings.screen?.visibleFrame else { return }
         let width = min(content.width.rounded(.up) + 2 * Settings.padding, visible.width)
         let height = min(content.height.rounded(.up) + 2 * Settings.padding, visible.height)
-        setFrame(NSRect(x: visible.minX, y: visible.maxY - height, width: width, height: height), display: true)
+        if grip.anchor != Settings.corner { placeGrip() }
+        setFrame(visible.resized(to: NSSize(width: width, height: height), keeping: Settings.corner), display: true)
     }
 
     /// True if the point is on this window and no normal window covers it.
@@ -322,6 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             Settings.setSize((columns, rows), background: !self.raised || self.sizingBackground)
             self.fitWindow()
         }
+        menuBar.onPlacementChange = { [weak self] in self?.fitWindow() }
         menuBar.onAppearanceChange = { [weak self] in self?.applyAppearance() }
         menuBar.onCommandChange = { [weak self] in self?.terminal.restart() }
         menuBar.onSendBack = { [weak self] in self?.lower(restoreFocus: true) }
@@ -334,6 +388,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidChangeScreenParameters(_ notification: Notification) { fitWindow() }
+
+    /// Cells measure differently at another display's scale. Waits for the terminal to remeasure first.
+    func windowDidChangeBackingProperties(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.fitWindow() }
+    }
 
     private func fitWindow() {
         let size = raised && !sizingBackground ? Settings.frontSize : (columns: Settings.columns, rows: Settings.rows)
